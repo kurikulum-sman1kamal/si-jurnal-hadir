@@ -18,7 +18,15 @@
     document.head.appendChild(s);
   }
   const first = n => String(n || '').split(' ')[0];
-  const devId = () => { let d = API.LS.get('sj_dev'); if (!d) { d = 'DV-' + (crypto.randomUUID ? crypto.randomUUID() : Date.now() + '-' + Math.random().toString(36).slice(2)); API.LS.set('sj_dev', d); } return d; };
+  const devId = () => {
+    // ID perangkat disimpan di 2 tempat (localStorage + cookie 2 tahun) agar tidak hilang saat salah satunya dibersihkan.
+    const ck = () => { const m = document.cookie.match(/(?:^|; )sj_dev=([^;]+)/); return m ? decodeURIComponent(m[1]) : null; };
+    let d = API.LS.get('sj_dev') || ck();
+    if (!d) d = 'DV-' + (crypto.randomUUID ? crypto.randomUUID() : Date.now() + '-' + Math.random().toString(36).slice(2));
+    if (API.LS.get('sj_dev') !== d) API.LS.set('sj_dev', d);
+    if (ck() !== d) { try { document.cookie = 'sj_dev=' + encodeURIComponent(d) + ';max-age=63072000;path=/;SameSite=Lax' + (location.protocol === 'https:' ? ';Secure' : ''); } catch (e) { } }
+    return d;
+  };
   function devName() {
     const u = navigator.userAgent; let os = /Android ([\d.]+)/.exec(u); os = os ? 'Android ' + os[1] : /iPhone|iPad/.test(u) ? 'iOS' : /Windows/.test(u) ? 'Windows' : /Mac/.test(u) ? 'macOS' : 'Perangkat';
     const br = /Edg\//.test(u) ? 'Edge' : /Chrome\//.test(u) ? 'Chrome' : /Safari\//.test(u) ? 'Safari' : /Firefox\//.test(u) ? 'Firefox' : 'Browser';
@@ -63,10 +71,10 @@
       if (busy) return; busy = true; cancelAnimationFrame(raf);
       try {
         const g = geo || await ambilGeo(5000);
-        const d = await API.write('absen.scan', { kode, deviceId: devId(), lat: g ? g.lat : null, lng: g ? g.lng : null, akurasi: g ? g.akurasi : null });
+        const d = await API.write('absen.scan', { kode, deviceId: devId(), namaPerangkat: devName(), lat: g ? g.lat : null, lng: g ? g.lng : null, akurasi: g ? g.akurasi : null });
         navigator.vibrate && navigator.vibrate(120); hasil(true, 'Presensi Berhasil Dicatat!', d.status === 'Hadir' ? 'Tepat waktu. Selamat belajar!' : 'Tercatat terlambat. Besok lebih awal ya.', d);
         if (el.isConnected) setTimeout(() => API.get('siswa.beranda', {}, { fresh: true }).catch(() => { }), 50);
-      } catch (e) { hasil(false, e.code === 'SUDAH_SCAN' ? 'Sudah Absen' : 'Scan Ditolak', e.message); }
+      } catch (e) { hasil(false, e.code === 'SUDAH_SCAN' ? 'Sudah Absen' : 'Scan Ditolak', e.message); if (/\bHP\b|perangkat/i.test(e.message || '')) { const r = el.querySelector('#swRes .row'); if (r) r.insertAdjacentHTML('afterbegin', '<button class="btn" data-go="perangkat">Lihat status perangkat</button>'); } }
     };
     const ambilGeo = ms => new Promise(res => { if (!navigator.geolocation) return res(null); navigator.geolocation.getCurrentPosition(p => res({ lat: p.coords.latitude, lng: p.coords.longitude, akurasi: Math.round(p.coords.accuracy) }), () => res(null), { enableHighAccuracy: true, timeout: ms, maximumAge: 10000 }); });
     const tick = () => { const n = new Date(), p = x => ('0' + x).slice(-2), c = el.querySelector('#swClock'); if (c) c.textContent = p(n.getHours()) + ':' + p(n.getMinutes()) + ':' + p(n.getSeconds()); };

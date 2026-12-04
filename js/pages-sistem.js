@@ -114,6 +114,72 @@
       out.querySelector('#tpCopy').onclick = () => { const t = r.tp.map(x => `TP ${x.no}: ${x.tp}\nATP:\n${x.atp.map((a, i) => ' ' + (i + 1) + '. ' + a).join('\n')}\nIndikator: ${x.indikator || '-'}`).join('\n\n'); navigator.clipboard.writeText(t).then(() => UI.toast('Tersalin.'), () => UI.toast('Gagal menyalin.', 'err')); }; };
   }
 
+
+
+  /* ---------- Kapasitas Data (Admin): pemakaian Google Sheets & perkiraan Supabase ---------- */
+  function pgKapasitas(el, p, ctx) {
+    const fmt = n => Number(n || 0).toLocaleString('id-ID');
+    const bytes = b => b >= 1073741824 ? (b / 1073741824).toFixed(2) + ' GB' : b >= 1048576 ? (b / 1048576).toFixed(1) + ' MB' : Math.round(b / 1024) + ' KB';
+    const warna = pr => pr >= 85 ? 'var(--bad)' : pr >= 60 ? 'var(--warn)' : 'var(--ok)';
+    const bar = (pr, tone) => `<div class="prog" role="progressbar" aria-valuenow="${pr}" aria-valuemin="0" aria-valuemax="100"><i style="width:${Math.max(1, Math.min(100, pr))}%;background:${tone || warna(pr)}"></i></div>`;
+    const baris = (judul, nilai, pr, ket) => `<div class="mb16"><div class="row" style="justify-content:space-between;gap:8px"><b>${judul}</b><span><b style="color:${warna(pr)}">${pr}%</b> <span class="small muted">${nilai}</span></span></div>${bar(pr)}${ket ? `<div class="small muted" style="margin-top:4px">${ket}</div>` : ''}</div>`;
+    let semua = false, last = null;
+    el.innerHTML = `<div class="col"><div id="kpTop"></div><div id="kpBody">${UI.skel(1, true) + UI.skel(3)}</div></div>`;
+    const draw = d => {
+      last = d; const sh = d.sheets, sb = d.supabase;
+      const daftar = (semua ? sh.tabel : sh.tabel.slice(0, 10));
+      const sisa = sh.sisaHari === null ? 'Belum ada data pertumbuhan.' : 'Perkiraan penuh dalam ±' + fmt(sh.sisaHari) + ' hari (' + fmt(sh.sisaHari > 365 ? Math.round(sh.sisaHari / 365 * 10) / 10 : sh.sisaHari) + (sh.sisaHari > 365 ? ' tahun' : ' hari') + ') bila laju sekarang berlanjut.';
+      el.querySelector('#kpTop').innerHTML = `<div class="row" style="justify-content:flex-end"><button class="btn sm" id="kpR">${ic('refresh', 'ic-sm')} Hitung ulang</button></div>`;
+      el.querySelector('#kpBody').innerHTML = `
+        <div class="card mb16"><h3>Google Sheets (database saat ini)</h3>
+          ${baris('Sel terpakai', fmt(sh.sel) + ' / ' + fmt(sh.batasSel) + ' sel', sh.persenSel, sisa)}
+          <div class="small muted mb16">${fmt(sh.barisTotal)} baris data di semua tabel · tumbuh ±${fmt(sh.tumbuhSelHari)} sel/hari. ${esc(sh.catatan)}</div>
+          <div class="tbl-wrap"><table class="tbl"><thead><tr><th>Tabel</th><th class="r">Baris</th><th class="r">Kolom</th><th class="r">Sel</th><th style="min-width:120px">% dari 10 juta</th><th class="r">+Baris/hari</th></tr></thead><tbody>${daftar.map(x => `<tr><td>${esc(x.tabel)}</td><td class="r">${fmt(x.baris)}</td><td class="r">${x.kolom}</td><td class="r">${fmt(x.sel)}</td><td>${x.persenSel}%${bar(Math.min(100, x.persenSel * 4), warna(x.persenSel * 4))}</td><td class="r">${x.tumbuhHari ? '+' + fmt(x.tumbuhHari) : '–'}</td></tr>`).join('')}</tbody></table></div>
+          ${sh.tabel.length > 10 ? `<div style="margin-top:8px"><button class="btn sm" id="kpAll">${semua ? 'Tampilkan 10 teratas' : 'Tampilkan semua ' + sh.tabel.length + ' tabel'}</button></div>` : ''}
+        </div>
+        <div class="card"><h3>Perkiraan jika pindah ke Supabase</h3>
+          <div class="chips mb16" id="kpPlan">${['FREE', 'PRO'].map(k => `<span class="chip${sb.plan === k ? ' on' : ''}" data-p="${k}">${k === 'FREE' ? 'Free (Rp0)' : 'Pro (mulai $25/bln)'}</span>`).join('')}</div>
+          ${baris('Database (perkiraan)', bytes(sb.db.pakai) + ' / ' + bytes(sb.db.batas), sb.db.persen, sb.db.sisaHari === null ? 'Belum ada data pertumbuhan.' : 'Tumbuh ±' + bytes(sb.db.tumbuhHari) + '/hari · penuh dalam ±' + fmt(sb.db.sisaHari) + ' hari · 30 hari lagi ' + bytes(sb.db.proyeksi30) + ' · 1 tahun lagi ' + bytes(sb.db.proyeksi365))}
+          ${baris('Penyimpanan berkas (perkiraan dokumen)', bytes(sb.storage.pakai) + ' / ' + bytes(sb.storage.batas), sb.storage.persen)}
+          ${baris('Pengguna aktif bulanan (akun aktif)', fmt(sb.mau.pakai) + ' / ' + fmt(sb.mau.batas), sb.mau.persen)}
+          <div class="small muted mb16">Tidak bisa diukur dari spreadsheet, pantau di Dashboard Supabase → Usage: ${sb.tidakTerukur.map(esc).join(' · ')}.</div>
+          <div class="small muted">${esc(sb.catatan)} Paket Free menjeda proyek yang tidak aktif selama 1 minggu.</div>
+        </div>`;
+      el.querySelector('#kpR').onclick = async b => { const r = await UI.busy(b.currentTarget, API.get('sistem.kapasitas', { segar: 1 }, { ttl: 0 })); if (r) draw(r); };
+      const all = el.querySelector('#kpAll'); if (all) all.onclick = () => { semua = !semua; draw(last); };
+      UI.on(el, 'click', '#kpPlan [data-p]', async c => { const r = await API.get('sistem.kapasitas', { plan: c.dataset.p }, { ttl: 0 }).catch(e => { UI.toast(e.message, 'bad'); }); if (r) draw(r); });
+    };
+    API.swr('sistem.kapasitas', {}, draw).catch(e => { el.querySelector('#kpBody').innerHTML = UI.empty('error', 'Gagal memuat', e.message); });
+  }
+
+  /* ---------- Perangkat Siswa (Admin: semua kelas, saring kelas & nama, koreksi sebelum setuju) ---------- */
+  function pgPerangkat(el, p, ctx) {
+    const { badge } = UI; const st = { status: 'Menunggu', kelasId: '', q: '' }; let timer = 0, kelasOpsi = null;
+    el.innerHTML = `<div class="col"><div id="apInfo"></div>
+      <div class="chips" id="apF">${['Menunggu', 'Disetujui', 'Ditolak', 'Dicabut', 'Diganti', ''].map(x => `<span class="chip${x === st.status ? ' on' : ''}" data-s="${x}">${x || 'Semua'}</span>`).join('')}</div>
+      <div class="row"><select class="inp" id="apK" style="flex:1 1 180px"><option value="">Semua kelas</option></select><input class="inp" id="apQ" placeholder="Cari nama atau NISN siswa…" autocomplete="off" style="flex:2 1 220px"></div>
+      <div id="apL">${UI.skel(1, true) + UI.skel(3)}</div></div>`;
+    const draw = d => {
+      if (!kelasOpsi) { kelasOpsi = d.kelas; el.querySelector('#apK').insertAdjacentHTML('beforeend', d.kelas.map(k => `<option value="${esc(k.id)}">${esc(k.nama)}</option>`).join('')); }
+      el.querySelector('#apInfo').innerHTML = `<div class="infobar">${ic('info')}<span>${d.menunggu} pengajuan menunggu · ${d.disetujui} perangkat aktif · ${d.siswaBelum} siswa aktif belum punya perangkat disetujui. Periksa dulu nama siswa, kelas, dan HP lama sebelum menyetujui.</span></div>`;
+      el.querySelector('#apL').innerHTML = d.items.length ? `<div class="list">${d.items.map(x => `<div class="wl-izin"><div class="row">${UI.avatar(x.nama)}<div class="grow"><b>${esc(x.nama)}</b><div class="small muted">${esc(x.kelas)} · NISN ${esc(x.nisn)}${x.wali ? ' · Wali: ' + esc(x.wali) : ' · <span style="color:var(--bad)">Wali belum diatur</span>'}</div></div>${badge(x.status)}</div>
+        <div class="small">${ic('smartphone', 'ic-sm')} ${esc(x.perangkat || 'Perangkat')} ${x.kode ? '· ' + esc(x.kode) : ''} <span class="muted">· diajukan ${UI.tgl(x.didaftarkan, 'pendek')}${x.penyetuju ? ' · oleh ' + esc(x.penyetuju) : ''}</span></div>
+        ${x.aktifSekarang && x.status === 'Menunggu' ? `<div class="small" style="color:var(--warn)">${ic('swap_horiz', 'ic-sm')} Ganti HP. Perangkat aktif sekarang: ${esc(x.aktifSekarang)} (otomatis nonaktif jika disetujui).</div>` : ''}
+        ${x.dipakaiSiswaLain.length ? `<div class="small" style="color:var(--bad)">${ic('warning', 'ic-sm')} HP yang sama juga terdaftar atas nama: ${x.dipakaiSiswaLain.map(esc).join(', ')}. Periksa kemungkinan titip absen.</div>` : ''}
+        ${x.status === 'Menunggu' ? `<div class="row"><button class="btn sm dng" data-kep="Ditolak" data-id="${esc(x.id)}">Tolak</button><button class="btn sm pri grow" data-kep="Disetujui" data-id="${esc(x.id)}">${ic('check', 'ic-sm')} Setujui</button></div>` : ''}
+        ${x.status === 'Disetujui' ? `<div><button class="btn sm" data-kep="Dicabut" data-id="${esc(x.id)}">Cabut persetujuan</button></div>` : ''}</div>`).join('')}</div>` : UI.empty('phonelink_lock', 'Tidak ada data perangkat', 'Ubah filter status, kelas, atau kata pencarian.');
+    };
+    const load = () => API.swr('admin.perangkat.daftar', { status: st.status, kelasId: st.kelasId, q: st.q }, draw).catch(e => { el.querySelector('#apL').innerHTML = UI.empty('error', 'Gagal memuat', e.message); });
+    UI.on(el, 'click', '#apF [data-s]', c => { st.status = c.dataset.s; el.querySelectorAll('#apF .chip').forEach(x => x.classList.toggle('on', x === c)); load(); });
+    el.querySelector('#apK').onchange = e => { st.kelasId = e.target.value; load(); };
+    el.querySelector('#apQ').oninput = e => { clearTimeout(timer); timer = setTimeout(() => { st.q = e.target.value.trim(); load(); }, 300); };
+    UI.on(el, 'click', '[data-kep]', async b => {
+      const kep = b.dataset.kep; if (kep !== 'Disetujui' && !await UI.confirm(kep === 'Dicabut' ? 'Cabut persetujuan perangkat ini? Siswa tidak bisa scan dari perangkat ini lagi.' : 'Tolak perangkat ini?', { bahaya: true, ok: kep })) return;
+      if (await UI.busy(b, API.write('admin.perangkat.putuskan', { id: b.dataset.id, keputusan: kep }))) { UI.toast('Perangkat ' + kep.toLowerCase() + '.'); load(); }
+    });
+    load();
+  }
+
   Pages.register('ADMIN', [
     { id: 'kelas', title: 'Kelas & Wali', icon: 'meeting_room', render: pgKelas },
     { id: 'mapel', title: 'Mata Pelajaran & KKM', icon: 'menu_book', render: pgMapel },
@@ -121,11 +187,13 @@
     { id: 'ta', title: 'Tahun Ajaran', icon: 'date_range', render: pgTA },
     { id: 'penugasan', title: 'Penugasan Mengajar', icon: 'assignment_ind', render: penugasan },
     { id: 'jadwal', title: 'Jadwal Mingguan', icon: 'view_timeline', render: jadwal },
+    { id: 'perangkat-siswa', title: 'Perangkat Siswa', icon: 'phonelink_lock', render: pgPerangkat },
     { id: 'binaan', title: 'Kelas Binaan BK', icon: 'diversity_3', render: pgBinaan },
     { id: 'kalender', title: 'Kalender Akademik', short: 'Kalender', icon: 'calendar_month', bottom: true, render: kalender },
     { id: 'pengaturan', title: 'Pengaturan Absensi', icon: 'tune', render: pengaturan },
     { id: 'rahasia', title: 'Login Google & Token', icon: 'key', render: rahasia },
     { id: 'ai', title: 'Penyedia AI', icon: 'smart_toy', render: ai },
+    { id: 'kapasitas', title: 'Kapasitas Data', icon: 'database', render: pgKapasitas },
     { id: 'audit', title: 'Audit & Kuota', icon: 'monitoring', render: audit },
     { id: 'tp-atp', title: 'Referensi TP/ATP', icon: 'auto_awesome', render: tpatp }
   ]);
