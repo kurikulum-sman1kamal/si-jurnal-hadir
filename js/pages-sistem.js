@@ -131,11 +131,18 @@
       const sisa = sh.sisaHari === null ? 'Belum ada data pertumbuhan.' : 'Perkiraan penuh dalam ±' + fmt(sh.sisaHari) + ' hari (' + fmt(sh.sisaHari > 365 ? Math.round(sh.sisaHari / 365 * 10) / 10 : sh.sisaHari) + (sh.sisaHari > 365 ? ' tahun' : ' hari') + ') bila laju sekarang berlanjut.';
       el.querySelector('#kpTop').innerHTML = `<div class="row" style="justify-content:flex-end"><button class="btn sm" id="kpR">${ic('refresh', 'ic-sm')} Hitung ulang</button></div>`;
       el.querySelector('#kpBody').innerHTML = `
+        ${d.saran ? `<div class="infobar" style="background:${d.saran.level === 'bad' ? 'var(--bad)' : 'var(--warn)'};margin-bottom:16px">${ic('warning')}<span>${esc(d.saran.teks)}</span></div>` : ''}
         <div class="card mb16"><h3>Google Sheets (database saat ini)</h3>
           ${baris('Sel terpakai', fmt(sh.sel) + ' / ' + fmt(sh.batasSel) + ' sel', sh.persenSel, sisa)}
           <div class="small muted mb16">${fmt(sh.barisTotal)} baris data di semua tabel · tumbuh ±${fmt(sh.tumbuhSelHari)} sel/hari. ${esc(sh.catatan)}</div>
           <div class="tbl-wrap"><table class="tbl"><thead><tr><th>Tabel</th><th class="r">Baris</th><th class="r">Kolom</th><th class="r">Sel</th><th style="min-width:120px">% dari 10 juta</th><th class="r">+Baris/hari</th></tr></thead><tbody>${daftar.map(x => `<tr><td>${esc(x.tabel)}</td><td class="r">${fmt(x.baris)}</td><td class="r">${x.kolom}</td><td class="r">${fmt(x.sel)}</td><td>${x.persenSel}%${bar(Math.min(100, x.persenSel * 4), warna(x.persenSel * 4))}</td><td class="r">${x.tumbuhHari ? '+' + fmt(x.tumbuhHari) : '–'}</td></tr>`).join('')}</tbody></table></div>
           ${sh.tabel.length > 10 ? `<div style="margin-top:8px"><button class="btn sm" id="kpAll">${semua ? 'Tampilkan 10 teratas' : 'Tampilkan semua ' + sh.tabel.length + ' tabel'}</button></div>` : ''}
+        </div>
+        <div class="card mb16"><h3>Arsip tahun ajaran lama</h3>
+          <p class="small muted">Memindahkan data absensi dan log yang lebih lama dari tanggal batas ke spreadsheet arsip baru, lalu menghapusnya dari database aktif agar kuota sel kembali lega dan aplikasi tetap cepat. Data arsip tetap bisa dibuka di spreadsheet arsip, tetapi tidak tampil lagi di aplikasi. Jurnal, nilai, dan data induk tidak diarsipkan.</p>
+          <div class="row mb16"><input type="date" class="inp" id="arC" value="${esc(d.arsip.cutoffSaran)}" style="flex:1 1 160px"><button class="btn" id="arP">${ic('search', 'ic-sm')} Pindai</button></div>
+          <div id="arH"></div>
+          ${d.arsip.daftar.length ? `<div class="small muted" style="margin-top:8px"><b>Arsip yang sudah dibuat:</b></div><div class="list">${d.arsip.daftar.map(a => `<div class="small"><a href="${esc(a.url)}" target="_blank" rel="noopener">Arsip sebelum ${esc(a.cutoff)}</a> · ${fmt(Object.keys(a.tabel || {}).reduce((n, k) => n + a.tabel[k], 0))} baris · ${UI.tgl(a.selesai || a.dibuat, 'pendek')}</div>`).join('')}</div>` : ''}
         </div>
         <div class="card"><h3>Perkiraan jika pindah ke Supabase</h3>
           <div class="chips mb16" id="kpPlan">${['FREE', 'PRO'].map(k => `<span class="chip${sb.plan === k ? ' on' : ''}" data-p="${k}">${k === 'FREE' ? 'Free (Rp0)' : 'Pro (mulai $25/bln)'}</span>`).join('')}</div>
@@ -146,6 +153,21 @@
           <div class="small muted">${esc(sb.catatan)} Paket Free menjeda proyek yang tidak aktif selama 1 minggu.</div>
         </div>`;
       el.querySelector('#kpR').onclick = async b => { const r = await UI.busy(b.currentTarget, API.get('sistem.kapasitas', { segar: 1 }, { ttl: 0 })); if (r) draw(r); };
+      el.querySelector('#arP').onclick = async b => {
+        const c = el.querySelector('#arC').value; if (!c) return UI.toast('Pilih tanggal batas.', 'warn');
+        const r = await UI.busy(b.currentTarget, API.write('arsip.pindai', { cutoff: c })); if (!r) return;
+        const pl = r.tabel.filter(x => x.baris > 0);
+        el.querySelector('#arH').innerHTML = pl.length ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Tabel</th><th class="r">Baris dipindah</th><th class="r">Sel dilepas</th></tr></thead><tbody>${pl.map(x => `<tr><td>${esc(x.tabel)}</td><td class="r">${fmt(x.baris)}</td><td class="r">${fmt(x.sel)}</td></tr>`).join('')}</tbody></table></div><div class="small muted" style="margin:8px 0">Total ${fmt(r.totalBaris)} baris (±${fmt(r.totalSel)} sel) sebelum ${esc(c)}. Proses aman: disalin dulu, dicek, baru dihapus.</div><button class="btn pri" id="arGo">${ic('inventory_2', 'ic-sm')} Arsipkan sekarang</button><div class="small" id="arS" style="margin-top:8px"></div>` : UI.empty('inventory_2', 'Tidak ada data lama', 'Tidak ada baris sebelum tanggal batas tersebut.');
+        const go = el.querySelector('#arGo'); if (!go) return;
+        go.onclick = async () => {
+          if (!await UI.confirm('Pindahkan ' + fmt(r.totalBaris) + ' baris data sebelum ' + c + ' ke spreadsheet arsip dan hapus dari database aktif? Pastikan tidak ada yang sedang memakai aplikasi.', { ok: 'Arsipkan', bahaya: true })) return;
+          go.disabled = true; const st = el.querySelector('#arS');
+          try {
+            for (const x of pl) { st.textContent = 'Memproses ' + x.tabel + '…'; const h = await API.write('arsip.jalankan', { cutoff: c, tabel: x.tabel }); st.textContent = '✓ ' + x.tabel + ': ' + fmt(h.dipindah) + ' baris'; }
+            UI.toast('Arsip selesai.'); const n = await API.get('sistem.kapasitas', { segar: 1 }, { ttl: 0 }); draw(n);
+          } catch (e) { UI.toast(e.message, 'bad'); st.textContent = 'Berhenti: ' + e.message + ' (data yang belum selesai tetap aman di database aktif).'; go.disabled = false; }
+        };
+      };
       const all = el.querySelector('#kpAll'); if (all) all.onclick = () => { semua = !semua; draw(last); };
       UI.on(el, 'click', '#kpPlan [data-p]', async c => { const r = await API.get('sistem.kapasitas', { plan: c.dataset.p }, { ttl: 0 }).catch(e => { UI.toast(e.message, 'bad'); }); if (r) draw(r); });
     };
