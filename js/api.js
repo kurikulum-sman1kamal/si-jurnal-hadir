@@ -18,12 +18,22 @@ const API = (() => {
   function lsKey(k) { return 'sj_c_' + userKey + '_' + k.length + '_' + hash(k); }
   function hash(s) { let h = 5381; for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0; return (h >>> 0).toString(36); }
 
+  /* Bedakan "internet mati" dari "server Apps Script menolak/galat" (mode no-cors tetap berhasil bila server terjangkau). */
+  async function diagnosaJaringan() {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return 'Perangkat ini sedang tidak terhubung ke internet.';
+    try {
+      const c = new AbortController(), t = setTimeout(() => c.abort(), 8000);
+      await fetch(cfg.GAS_URL + (cfg.GAS_URL.indexOf('?') < 0 ? '?ping=1' : '&ping=1'), { mode: 'no-cors', signal: c.signal });
+      clearTimeout(t);
+      return 'Server terjangkau tetapi tidak memberi jawaban yang benar (bukan masalah internet Anda). Admin: pastikan deployment Apps Script sudah diperbarui ke "Versi baru", akses "Siapa saja", dan semua berkas .gs terpasang lengkap. Uji dengan membuka alamat /exec?ping di browser.';
+    } catch (e) { return 'Tidak ada koneksi ke server. Periksa internet Anda.'; }
+  }
   async function raw(action, data) {
     if (!cfg.GAS_URL) throw mkErr('GAS_URL belum diisi di js/config.js', 'CONFIG');
     let res;
     try {
       res = await fetch(cfg.GAS_URL, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ action, data: data || {}, token }) });
-    } catch (e) { throw mkErr('Tidak ada koneksi ke server. Periksa internet Anda.', 'NET'); }
+    } catch (e) { throw mkErr(await diagnosaJaringan(), 'NET'); }
     let j; try { j = await res.json(); } catch (e) { throw mkErr('Respons server tidak valid.', 'BAD'); }
     return j;
   }
