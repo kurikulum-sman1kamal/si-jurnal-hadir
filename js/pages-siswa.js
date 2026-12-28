@@ -64,7 +64,7 @@
   async function scan(el, params, ctx) {
     el.innerHTML = UI.skel(1, true) + UI.skel(2);
     let stream = null, raf = 0, aktif = true, busy = false, geo = null, watch = null, facing = 'environment', clock = null;
-    const cleanup = () => { aktif = false; cancelAnimationFrame(raf); clearInterval(clock); if (stream) stream.getTracks().forEach(t => t.stop()); if (watch != null) navigator.geolocation.clearWatch(watch); };
+    let petunjuk = 0; const cleanup = () => { aktif = false; clearTimeout(petunjuk); cancelAnimationFrame(raf); clearInterval(clock); if (stream) stream.getTracks().forEach(t => t.stop()); if (watch != null) navigator.geolocation.clearWatch(watch); };
     let st; try { st = await API.get('absen.status', {}, { ttl: 0, persist: false }); } catch (e) { el.innerHTML = UI.empty('error', 'Gagal memuat', e.message); return; }
     const hasil = (ok, judul, teks, d) => { el.querySelector('#swCam').classList.add('hide'); const r = el.querySelector('#swRes'); r.classList.remove('hide'); r.className = 'sw-res t-' + (ok ? 'mint' : 'rose'); r.innerHTML = `${ic(ok ? 'check_circle' : 'error', 'ic-fill')}<h2>${esc(judul)}</h2><p>${esc(teks)}</p>${ok && d ? `<div class="kv" style="text-align:left;max-width:320px;margin:12px auto"><dt>Nama</dt><dd>${esc(d.nama)}</dd><dt>Kelas</dt><dd>${esc(d.kelas)}</dd><dt>Waktu</dt><dd>${esc(UI.jam(d.waktu))} WIB</dd><dt>Status</dt><dd>${esc(d.status)}</dd>${d.jarak != null ? `<dt>Jarak</dt><dd>${d.jarak} m dari sekolah</dd>` : ''}</div>` : ''}<div class="row" style="justify-content:center">${ok ? '<button class="btn pri" data-go="beranda">Selesai & Kembali</button>' : '<button class="btn pri" id="swUlang">Coba lagi</button>'}</div>`; const u = r.querySelector('#swUlang'); if (u) u.onclick = () => { r.classList.add('hide'); el.querySelector('#swCam').classList.remove('hide'); busy = false; loop(); }; };
     const kirim = async kode => {
@@ -85,7 +85,7 @@
       ${!st.status && !st.bisaScan ? `<div class="sw-pill t-peach">${ic('info')}<span>${esc(st.pesan || 'Scan tidak tersedia saat ini.')}</span></div>` : ''}
       ${!st.status ? `<div id="swGeo" class="sw-pill t-sky">${ic('my_location')}<span>Mendeteksi lokasi…</span></div>
       <div id="swCam" class="col"><div class="sw-cam"><video id="swVid" playsinline muted></video><div class="sw-frame"></div></div>
-        <div class="center small muted">Arahkan kamera ke QR di kartu pelajar Anda sendiri</div>
+        <div class="center small muted" id="swHint">Arahkan kamera ke QR di kartu pelajar Anda sendiri</div>
         <div class="row" style="justify-content:center"><button class="btn sm" id="swFlip">${ic('flip_camera_ios', 'ic-sm')} Balik kamera</button></div>
         <form id="swForm" class="row"><input class="inp" name="kode" placeholder="Atau ketik kode kartu (cadangan)" autocomplete="off"><button class="btn pri" type="submit">Kirim</button></form></div>
       <div id="swRes" class="hide"></div>` : ''}</div>`;
@@ -96,21 +96,34 @@
     else { geoEl.className = 'sw-pill t-rose'; geoEl.innerHTML = `${ic('location_off')}<span>Perangkat tidak mendukung lokasi.</span>`; }
     el.querySelector('#swForm').onsubmit = e => { e.preventDefault(); const k = e.target.kode.value.trim(); if (k) kirim(k); };
     const video = el.querySelector('#swVid'), cv = document.createElement('canvas'), cx = cv.getContext('2d', { willReadFrequently: true });
-    let last = 0;
+    let last = 0, frame = 0, detSibuk = false, det = null;
+    if ('BarcodeDetector' in window) { try { det = new BarcodeDetector({ formats: ['qr_code'] }); } catch (e) { det = null; } }
+    /* Pemindaian: (1) pendeteksi bawaan peramban bila ada (cepat & tahan buram), (2) jsQR dengan tiga strategi bergantian:
+       seluruh bingkai, potongan tengah 60%, potongan tengah 40% (resolusi asli) + coba warna terbalik. */
     const loop = () => {
       if (!aktif || busy) return; raf = requestAnimationFrame(loop);
-      const now = performance.now(); if (now - last < 120 || video.readyState < 2) return; last = now;
-      const w = video.videoWidth, h = video.videoHeight; if (!w) return; const sc = Math.min(1, 480 / w); cv.width = Math.round(w * sc); cv.height = Math.round(h * sc);
-      cx.drawImage(video, 0, 0, cv.width, cv.height); const im = cx.getImageData(0, 0, cv.width, cv.height), q = window.jsQR && jsQR(im.data, im.width, im.height, { inversionAttempts: 'dontInvert' });
+      const now = performance.now(); if (now - last < 90 || video.readyState < 2) return; last = now;
+      const w = video.videoWidth, h = video.videoHeight; if (!w) return; frame++;
+      if (det && !detSibuk) { detSibuk = true; det.detect(video).then(r => { if (r && r[0] && r[0].rawValue) kirim(r[0].rawValue); }).catch(() => { }).finally(() => { detSibuk = false; }); }
+      if (!window.jsQR) return;
+      const m = frame % 3, f = m === 0 ? 1 : m === 1 ? .6 : .4, sw = Math.round(w * f), sh = Math.round(h * f), sx = Math.round((w - sw) / 2), sy = Math.round((h - sh) / 2), sc = Math.min(1, (m === 0 ? 800 : 640) / sw);
+      cv.width = Math.round(sw * sc); cv.height = Math.round(sh * sc);
+      cx.drawImage(video, sx, sy, sw, sh, 0, 0, cv.width, cv.height);
+      const im = cx.getImageData(0, 0, cv.width, cv.height), q = jsQR(im.data, im.width, im.height, { inversionAttempts: m === 2 ? 'attemptBoth' : 'dontInvert' });
       if (q && q.data) kirim(q.data);
     };
     const mulaiKamera = async () => {
       if (stream) stream.getTracks().forEach(t => t.stop());
-      try { stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: facing, width: { ideal: 960 } }, audio: false }); video.srcObject = stream; await video.play(); loop(); }
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: facing, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
+        try { const tr = stream.getVideoTracks()[0], cap = tr.getCapabilities ? tr.getCapabilities() : {}; if (cap.focusMode && cap.focusMode.indexOf('continuous') >= 0) await tr.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }); } catch (e) { }
+        video.srcObject = stream; await video.play(); loop();
+      }
       catch (e) { el.querySelector('.sw-cam').innerHTML = `<div class="empty" style="color:#fff">${ic('videocam_off')}<b style="color:#fff">Kamera tidak bisa dibuka</b><div>Izinkan akses kamera, atau gunakan kolom kode di bawah.</div></div>`; }
     };
     el.querySelector('#swFlip').onclick = () => { facing = facing === 'environment' ? 'user' : 'environment'; mulaiKamera(); };
-    UI.loadScript('https://cdnjs.cloudflare.com/ajax/libs/jsQR/1.4.0/jsQR.min.js').catch(() => UI.toast('Pemindai QR gagal dimuat; gunakan kode manual.', 'warn'));
+    UI.loadScript('js/jsQR.min.js').catch(() => UI.loadScript('https://cdnjs.cloudflare.com/ajax/libs/jsQR/1.4.0/jsQR.min.js')).catch(() => UI.toast('Pemindai QR gagal dimuat; gunakan kode manual.', 'warn'));
+    petunjuk = setTimeout(() => { const h = el.querySelector('#swHint'); if (h && aktif && !busy) h.textContent = 'QR belum terbaca? Dekatkan/jauhkan HP sampai fokus, hindari pantulan cahaya, naikkan kecerahan bila kartu di layar — atau ketik kode di bawah.'; }, 8000);
     mulaiKamera();
     return cleanup;
   }
