@@ -91,31 +91,33 @@
       <div id="swRes" class="hide"></div>` : ''}</div>`;
     tick(); clock = setInterval(tick, 1000);
     if (st.status) return cleanup;
+    let zonaScan = null; API.get('absen.zona', {}).then(z => { zonaScan = z; if (typeof pillGeo === 'function') pillGeo(); }).catch(() => { });
     const geoEl = el.querySelector('#swGeo');
-    if (navigator.geolocation) watch = navigator.geolocation.watchPosition(p => { geo = { lat: p.coords.latitude, lng: p.coords.longitude, akurasi: Math.round(p.coords.accuracy) }; geoEl.className = 'sw-pill t-mint'; geoEl.innerHTML = `${ic('location_on', 'ic-fill')}<span>Lokasi terdeteksi (±${geo.akurasi} m)</span>`; }, e => { geoEl.className = 'sw-pill t-rose'; geoEl.innerHTML = `${ic('location_off')}<span>Lokasi tidak aktif. Izinkan akses lokasi di browser.</span>`; }, { enableHighAccuracy: true, maximumAge: 5000, timeout: 20000 });
+    const pillGeo = () => { if (!geo) return; let ket = '', kls = 'sw-pill t-mint'; if (zonaScan) { const j = jarakM(geo.lat, geo.lng, zonaScan.lat, zonaScan.lng), dlm = j <= zonaScan.radius; ket = dlm ? ` · di dalam zona (${j} m)` : ` · DI LUAR zona (${j} m, batas ${zonaScan.radius} m)`; if (!dlm) kls = 'sw-pill t-rose'; } geoEl.className = kls; geoEl.innerHTML = `${ic('location_on', 'ic-fill')}<span>Lokasi terdeteksi (±${geo.akurasi} m)${ket}</span><a data-go="zona" style="margin-left:auto;text-decoration:underline;white-space:nowrap">Peta zona</a>`; };
+    if (navigator.geolocation) watch = navigator.geolocation.watchPosition(p => { geo = { lat: p.coords.latitude, lng: p.coords.longitude, akurasi: Math.round(p.coords.accuracy) }; pillGeo(); }, e => { geoEl.className = 'sw-pill t-rose'; geoEl.innerHTML = `${ic('location_off')}<span>Lokasi tidak aktif. Izinkan akses lokasi di browser.</span>`; }, { enableHighAccuracy: true, maximumAge: 5000, timeout: 20000 });
     else { geoEl.className = 'sw-pill t-rose'; geoEl.innerHTML = `${ic('location_off')}<span>Perangkat tidak mendukung lokasi.</span>`; }
     el.querySelector('#swForm').onsubmit = e => { e.preventDefault(); const k = e.target.kode.value.trim(); if (k) kirim(k); };
     const video = el.querySelector('#swVid'), cv = document.createElement('canvas'), cx = cv.getContext('2d', { willReadFrequently: true });
     let last = 0, frame = 0, detSibuk = false, det = null;
     if ('BarcodeDetector' in window) { try { det = new BarcodeDetector({ formats: ['qr_code'] }); } catch (e) { det = null; } }
-    /* Pemindaian: (1) pendeteksi bawaan peramban bila ada (cepat & tahan buram), (2) jsQR dengan tiga strategi bergantian:
-       seluruh bingkai, potongan tengah 60%, potongan tengah 40% (resolusi asli) + coba warna terbalik. */
+    /* Ringan agar kamera tidak patah-patah: bila peramban punya pendeteksi QR bawaan, hanya itu yang dipakai (jsQR tidak dijalankan).
+       Tanpa itu, jsQR membaca ~7x/detik dengan 3 potongan bergantian (penuh / tengah 70% / tengah 50%), semuanya ≤ 480 px. */
     const loop = () => {
       if (!aktif || busy) return; raf = requestAnimationFrame(loop);
-      const now = performance.now(); if (now - last < 90 || video.readyState < 2) return; last = now;
+      const now = performance.now(); if (now - last < (det ? 110 : 140) || video.readyState < 2) return; last = now;
       const w = video.videoWidth, h = video.videoHeight; if (!w) return; frame++;
-      if (det && !detSibuk) { detSibuk = true; det.detect(video).then(r => { if (r && r[0] && r[0].rawValue) kirim(r[0].rawValue); }).catch(() => { }).finally(() => { detSibuk = false; }); }
+      if (det) { if (!detSibuk) { detSibuk = true; det.detect(video).then(r => { if (r && r[0] && r[0].rawValue) kirim(r[0].rawValue); }).catch(() => { det = null; }).finally(() => { detSibuk = false; }); } return; }
       if (!window.jsQR) return;
-      const m = frame % 3, f = m === 0 ? 1 : m === 1 ? .6 : .4, sw = Math.round(w * f), sh = Math.round(h * f), sx = Math.round((w - sw) / 2), sy = Math.round((h - sh) / 2), sc = Math.min(1, (m === 0 ? 800 : 640) / sw);
+      const m = frame % 3, f = m === 0 ? 1 : m === 1 ? .7 : .5, sw = Math.round(w * f), sh = Math.round(h * f), sx = Math.round((w - sw) / 2), sy = Math.round((h - sh) / 2), sc = Math.min(1, 480 / sw);
       cv.width = Math.round(sw * sc); cv.height = Math.round(sh * sc);
       cx.drawImage(video, sx, sy, sw, sh, 0, 0, cv.width, cv.height);
-      const im = cx.getImageData(0, 0, cv.width, cv.height), q = jsQR(im.data, im.width, im.height, { inversionAttempts: m === 2 ? 'attemptBoth' : 'dontInvert' });
+      const im = cx.getImageData(0, 0, cv.width, cv.height), q = jsQR(im.data, im.width, im.height, { inversionAttempts: frame % 9 === 2 ? 'attemptBoth' : 'dontInvert' });
       if (q && q.data) kirim(q.data);
     };
     const mulaiKamera = async () => {
       if (stream) stream.getTracks().forEach(t => t.stop());
       try {
-        stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: facing, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
+        stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: facing, width: { ideal: 960 }, height: { ideal: 720 } }, audio: false });
         try { const tr = stream.getVideoTracks()[0], cap = tr.getCapabilities ? tr.getCapabilities() : {}; if (cap.focusMode && cap.focusMode.indexOf('continuous') >= 0) await tr.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }); } catch (e) { }
         video.srcObject = stream; await video.play(); loop();
       }
@@ -229,11 +231,102 @@
     }).catch(e => el.innerHTML = UI.empty('error', 'Gagal memuat', e.message));
   }
 
+
+  /* ---------------- ZONA ABSEN (peta) ---------------- */
+  const jarakM = (la1, lo1, la2, lo2) => { const R = 6371000, r = x => x * Math.PI / 180, dl = r(la2 - la1), dg = r(lo2 - lo1), h = Math.sin(dl / 2) ** 2 + Math.cos(r(la1)) * Math.cos(r(la2)) * Math.sin(dg / 2) ** 2; return Math.round(2 * R * Math.asin(Math.sqrt(h))); };
+  function petaGoogle(box, z, key) {
+    return new Promise((res, rej) => {
+      const siap = () => {
+        try {
+          const gm = google.maps, c = { lat: z.lat, lng: z.lng };
+          const map = new gm.Map(box, { center: c, zoom: 17, mapTypeControl: true, streetViewControl: false, fullscreenControl: true, gestureHandling: 'greedy' });
+          new gm.Marker({ position: c, map, title: z.sekolah });
+          new gm.Circle({ map, center: c, radius: z.radius, strokeColor: '#2E7D32', strokeOpacity: .9, strokeWeight: 2, fillColor: '#4CAF50', fillOpacity: .2 });
+          let um = null, ac = null;
+          res({
+            nama: 'Google Maps',
+            setUser(lat, lng, akr) { const p = { lat, lng }; if (!um) { um = new gm.Marker({ position: p, map, title: 'Posisi Anda', zIndex: 99, icon: { path: gm.SymbolPath.CIRCLE, scale: 8, fillColor: '#1A73E8', fillOpacity: 1, strokeColor: '#fff', strokeWeight: 3 } }); ac = new gm.Circle({ map, center: p, radius: akr, strokeOpacity: 0, fillColor: '#1A73E8', fillOpacity: .15 }); } else { um.setPosition(p); ac.setCenter(p); ac.setRadius(akr); } },
+            fokusSekolah() { map.panTo(c); map.setZoom(17); },
+            fokusUser() { if (um) { const b = new gm.LatLngBounds(); b.extend(c); b.extend(um.getPosition()); map.fitBounds(b, 48); } },
+            hancur() { }
+          });
+        } catch (e) { rej(e); }
+      };
+      if (window.google && google.maps && google.maps.Map) return siap();
+      window.__gmSiap = siap;
+      const sc = document.createElement('script'); sc.async = true; sc.src = 'https://maps.googleapis.com/maps/api/js?key=' + encodeURIComponent(key) + '&callback=__gmSiap'; sc.onerror = () => rej(new Error('Google Maps gagal dimuat')); document.head.appendChild(sc);
+      setTimeout(() => rej(new Error('Google Maps terlalu lama')), 12000);
+    });
+  }
+  async function petaLeaflet(box, z) {
+    if (!document.getElementById('lfCss')) { const l = document.createElement('link'); l.id = 'lfCss'; l.rel = 'stylesheet'; l.href = 'js/vendor/leaflet.css'; document.head.appendChild(l); }
+    await UI.loadScript('js/vendor/leaflet.js');
+    const L = window.L, map = L.map(box, { attributionControl: true }).setView([z.lat, z.lng], 17);
+    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' }).addTo(map);
+    L.circle([z.lat, z.lng], { radius: z.radius, color: '#2E7D32', weight: 2, fillColor: '#4CAF50', fillOpacity: .2 }).addTo(map);
+    L.circleMarker([z.lat, z.lng], { radius: 8, color: '#fff', weight: 2, fillColor: '#2E7D32', fillOpacity: 1 }).addTo(map).bindTooltip(z.sekolah);
+    let um = null, ac = null; setTimeout(() => map.invalidateSize(), 200);
+    return {
+      nama: 'OpenStreetMap',
+      setUser(lat, lng, akr) { if (!um) { ac = L.circle([lat, lng], { radius: akr, stroke: false, fillColor: '#1A73E8', fillOpacity: .15 }).addTo(map); um = L.circleMarker([lat, lng], { radius: 8, color: '#fff', weight: 3, fillColor: '#1A73E8', fillOpacity: 1 }).addTo(map).bindTooltip('Posisi Anda'); } else { um.setLatLng([lat, lng]); ac.setLatLng([lat, lng]); ac.setRadius(akr); } },
+      fokusSekolah() { map.setView([z.lat, z.lng], 17); },
+      fokusUser() { if (um) map.fitBounds(L.latLngBounds([[z.lat, z.lng], um.getLatLng()]).pad(.3)); },
+      hancur() { map.remove(); }
+    };
+  }
+  function petaSvg(box, z) {
+    box.innerHTML = '<svg viewBox="-100 -100 200 200" style="width:100%;height:100%;display:block;background:#F1F5F9"><circle id="zs-c" r="60" fill="#4CAF50" fill-opacity=".2" stroke="#2E7D32" stroke-width="2"/><circle r="4" fill="#2E7D32"/><text y="-66" text-anchor="middle" font-size="7" fill="#166534">Zona absen (radius ' + z.radius + ' m)</text><g id="zs-u" style="display:none"><circle id="zs-a" r="6" fill="#1A73E8" fill-opacity=".15"/><circle r="4" fill="#1A73E8" stroke="#fff" stroke-width="1.5"/><text y="-8" text-anchor="middle" font-size="7" fill="#1A73E8">Anda</text></g></svg>';
+    const u = box.querySelector('#zs-u'), a = box.querySelector('#zs-a'), cir = box.querySelector('#zs-c'); let skala = 60 / z.radius, last = null;
+    const gambar = () => { if (!last) return; const dx = (last.lng - z.lng) * 111320 * Math.cos(z.lat * Math.PI / 180), dy = (z.lat - last.lat) * 110540, maks = Math.max(z.radius * 1.3, Math.hypot(dx, dy) * 1.15); skala = 85 / maks; cir.setAttribute('r', z.radius * skala); u.style.display = ''; u.setAttribute('transform', `translate(${dx * skala},${dy * skala})`); a.setAttribute('r', Math.max(4, Math.min(60, last.akr * skala))); };
+    return { nama: 'Diagram (peta tidak dapat dimuat)', setUser(lat, lng, akr) { last = { lat, lng, akr }; gambar(); }, fokusSekolah() { }, fokusUser() { }, hancur() { } };
+  }
+  function zona(el) {
+    el.innerHTML = UI.skel(1, true) + UI.skel(2);
+    let aktif = true, watch = null, peta = null, z = null, pos = null;
+    const cleanup = () => { aktif = false; if (watch != null) navigator.geolocation.clearWatch(watch); if (peta && peta.hancur) { try { peta.hancur(); } catch (e) { } } };
+    const info = () => {
+      const sEl = el.querySelector('#znS'); if (!sEl || !z) return;
+      if (!z.wajib) { sEl.className = 'sw-pill t-sky'; sEl.innerHTML = `${ic('info')}<span>Pembatasan lokasi sedang dinonaktifkan admin — scan bisa dilakukan dari mana saja.</span>`; }
+      if (!pos) return;
+      const j = jarakM(pos.lat, pos.lng, z.lat, z.lng), dlm = j <= z.radius, tepi = Math.abs(j - z.radius) <= pos.akr;
+      el.querySelector('#znPos').textContent = pos.lat.toFixed(6) + ', ' + pos.lng.toFixed(6); el.querySelector('#znJ').textContent = j + ' m'; el.querySelector('#znA').textContent = '±' + pos.akr + ' m' + (pos.akr > 100 ? ' (rendah)' : '');
+      if (!z.wajib) return;
+      if (tepi) { sEl.className = 'sw-pill t-peach'; sEl.innerHTML = `${ic('warning')}<span>Anda dekat batas zona (${j} m dari pusat, batas ${z.radius} m, akurasi ±${pos.akr} m). Hasil bisa meleset — dekati pusat sekolah.</span>`; }
+      else if (dlm) { sEl.className = 'sw-pill t-mint'; sEl.innerHTML = `${ic('check_circle', 'ic-fill')}<span>Anda berada <b>di dalam</b> zona absen — ${j} m dari pusat (batas ${z.radius} m).</span>`; }
+      else { sEl.className = 'sw-pill t-rose'; sEl.innerHTML = `${ic('location_off')}<span>Anda <b>di luar</b> zona absen — ${j} m dari pusat, masih ${j - z.radius} m dari batas. Mendekatlah ke sekolah.</span>`; }
+    };
+    const pasang = async (tanpaGoogle) => {
+      const box = el.querySelector('#znMap'); if (!box) return; if (peta && peta.hancur) { try { peta.hancur(); } catch (e) { } } peta = null; box.innerHTML = '';
+      if (z.mapsKey && !tanpaGoogle) { try { peta = await petaGoogle(box, z, z.mapsKey); } catch (e) { peta = null; box.innerHTML = ''; } }
+      if (!peta) { try { peta = await petaLeaflet(box, z); } catch (e) { peta = null; box.innerHTML = ''; } }
+      if (!peta) peta = petaSvg(box, z);
+      el.querySelector('#znSrc').textContent = 'Sumber peta: ' + peta.nama + (z.mapsKey ? '' : ' · peta Google aktif setelah admin mengisi kunci Google Maps (menu Pengaturan Rahasia)');
+      if (pos) peta.setUser(pos.lat, pos.lng, pos.akr);
+    };
+    API.get('absen.zona', {}).then(d => {
+      if (!aktif) return; z = d;
+      el.innerHTML = `<div class="col" style="max-width:720px;margin:0 auto">
+        <div id="znS" class="sw-pill t-sky">${ic('my_location')}<span>Mendeteksi lokasi…</span></div>
+        <div class="card" style="padding:0;overflow:hidden"><div id="znMap" style="height:min(62vh,400px);background:#E5E7EB"></div></div>
+        <div class="row" style="justify-content:center"><button class="btn sm" id="znU">${ic('my_location', 'ic-sm')} Posisi saya</button><button class="btn sm" id="znK">${ic('school', 'ic-sm')} Sekolah</button></div>
+        <div class="card"><h3>Detail zona absen</h3><dl class="kv"><dt>Sekolah</dt><dd>${esc(z.sekolah)}</dd><dt>Titik pusat</dt><dd>${z.lat.toFixed(6)}, ${z.lng.toFixed(6)}</dd><dt>Radius zona</dt><dd>${z.radius} m</dd><dt>Posisi Anda</dt><dd id="znPos">-</dd><dt>Jarak ke pusat</dt><dd id="znJ">-</dd><dt>Akurasi GPS</dt><dd id="znA">-</dd></dl>
+        <div class="small muted" id="znSrc"></div><div class="small muted mt8">Lingkaran hijau = area yang diizinkan untuk scan. Titik biru = posisi Anda (lingkaran biru muda = perkiraan akurasi GPS). Aktifkan lokasi "akurasi tinggi" dan hindari scan di dalam ruangan tertutup bila posisi meleset.</div></div></div>`;
+      window.gm_authFailure = () => { if (aktif) pasang(true); };
+      info(); pasang(false);
+      el.querySelector('#znU').onclick = () => peta && peta.fokusUser(); el.querySelector('#znK').onclick = () => peta && peta.fokusSekolah();
+      if (!navigator.geolocation) { const sEl = el.querySelector('#znS'); sEl.className = 'sw-pill t-rose'; sEl.innerHTML = `${ic('location_off')}<span>Perangkat tidak mendukung lokasi.</span>`; return; }
+      watch = navigator.geolocation.watchPosition(p => { pos = { lat: p.coords.latitude, lng: p.coords.longitude, akr: Math.max(1, Math.round(p.coords.accuracy)) }; if (peta) peta.setUser(pos.lat, pos.lng, pos.akr); info(); },
+        () => { const sEl = el.querySelector('#znS'); if (sEl) { sEl.className = 'sw-pill t-rose'; sEl.innerHTML = `${ic('location_off')}<span>Lokasi tidak terdeteksi. Aktifkan GPS & izinkan lokasi untuk situs ini.</span>`; } }, { enableHighAccuracy: true, maximumAge: 5000, timeout: 20000 });
+    }).catch(e => { el.innerHTML = UI.empty('error', 'Gagal memuat', e.message); });
+    return cleanup;
+  }
+
   Pages.register('SISWA', [
     { id: 'beranda', title: 'Beranda', icon: 'home', bottom: true, hero: true, render: beranda },
     { id: 'scan', title: 'Scan Absen', short: 'Scan', icon: 'qr_code_scanner', bottom: true, render: scan },
     { id: 'izin', title: 'Pengajuan Izin', short: 'Izin', icon: 'edit_calendar', bottom: true, render: izin },
     { id: 'riwayat', title: 'Riwayat Kehadiran', short: 'Riwayat', icon: 'event_available', bottom: true, render: riwayat },
+    { id: 'zona', title: 'Zona Absen', icon: 'map', render: zona },
     { id: 'nilai', title: 'Nilai Saya', icon: 'grading', render: nilai },
     { id: 'jadwal', title: 'Jadwal Pelajaran', icon: 'calendar_month', render: jadwal },
     { id: 'perangkat', title: 'Perangkat Saya', icon: 'phonelink_lock', render: perangkat },
