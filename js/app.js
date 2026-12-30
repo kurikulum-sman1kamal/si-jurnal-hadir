@@ -49,7 +49,7 @@ const App = (() => {
     route();
   }
   function onNav(e) { const a = e.target.closest('[data-p]'); if (a) { go(a.dataset.p); return; } const g = e.target.closest('[data-go]'); if (g) go(g.dataset.go); }
-  function menuSheet() { const m = UI.modal({ judul: 'Menu', isi: `<div class="list">${pagesOf().filter(p => !p.sembunyi).map(p => `<div class="li click" data-p="${p.id}">${UI.ic(p.icon)}<b class="grow">${UI.esc(p.title)}</b>${UI.ic('chevron_right')}</div>`).join('')}</div>` }); m.body.addEventListener('click', () => setTimeout(m.tutup, 0)); }
+  function menuSheet() { const m = UI.modal({ judul: 'Menu', isi: `<div class="list">${pagesOf().filter(p => !p.sembunyi).map(p => `<div class="li click" data-p="${p.id}">${UI.ic(p.icon)}<b class="grow">${UI.esc(p.title)}</b>${UI.ic('chevron_right')}</div>`).join('')}</div>` }); m.body.addEventListener('click', e => { const a = e.target.closest('[data-p]'); if (a) go(a.dataset.p); setTimeout(m.tutup, 0); }); }
   async function gantiRole(r) { try { const d = await API.call('auth.role', { role: r }); API.setSession(d.token, d.me.email); me = d.me; location.hash = '#/beranda'; shell(); } catch (e) { UI.toast(e.message, 'err'); } }
 
   function route() {
